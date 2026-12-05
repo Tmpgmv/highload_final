@@ -37,7 +37,9 @@ var (
 		},
 	)
 
-	// Текущий rolling average (для Grafana)
+	// Текущий rolling average (для Grafana).
+	// Обновляется фоновой горутиной раз в секунду (см. main),
+	// чтобы Grafana видела актуальное значение даже без вызовов /analyze.
 	currentRollingAverage = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "analytics_rolling_average",
@@ -45,7 +47,8 @@ var (
 		},
 	)
 
-	// Количество аномалий (для Grafana)
+	// Количество аномалий (для Grafana).
+	// Аналогично — обновляется фоновой горутиной.
 	anomaliesTotal = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "analytics_anomalies_total",
@@ -57,9 +60,9 @@ var (
 	httpRequestDuration = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "http_request_duration_seconds",
-			Help:    "Duration of HTTP requests in seconds.",						
-			Buckets: prometheus.DefBuckets, // Стандартные бакеты prometheus.DefBuckets включают 0.05 (50 мс), 
-											// что соответствует требованию задания latency < 50 мс.
+			Help:    "Duration of HTTP requests in seconds.",
+			Buckets: prometheus.DefBuckets, // Стандартные бакеты prometheus.DefBuckets включают 0.05 (50 мс),
+			// что соответствует требованию задания latency < 50 мс.
 		},
 		[]string{"path", "method"},
 	)
@@ -72,7 +75,6 @@ func init() {
 	prometheus.MustRegister(anomaliesTotal)
 	prometheus.MustRegister(httpRequestDuration)
 }
-
 
 // middleware для измерения latency
 func withMetrics(next http.HandlerFunc, path, method string) http.HandlerFunc {
@@ -100,7 +102,7 @@ func main() {
 		if err := http.ListenAndServe(":6060", nil); err != nil {
 			logger.Error("pprof server failed", "error", err)
 		}
-	}()	
+	}()
 
 	// Инициализация Redis
 	redisClient := cache.NewRedisClient(
@@ -130,8 +132,22 @@ func main() {
 		cfg.AnalyticsWarmupFraction,
 	)
 
+	// Фоновая горутина: единственный источник обновления gauges аналитики.
+	// Prometheus скрейпит GET /metrics (promhttp), а не GET /analyze,
+	// поэтому без фонового обновления gauges оставались бы 0 при отсутствии
+	// вызовов /analyze, и график "rolling average" в Grafana был бы плоским.
+	go func() {
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			avg, anomalies, _ := anal.GetStats()
+			currentRollingAverage.Set(avg)
+			anomaliesTotal.Set(float64(anomalies))
+		}
+	}()
+
 	mux := http.NewServeMux()
-	
+
 	// 1. Healthcheck
 	mux.HandleFunc("GET /health", withMetrics(func(w http.ResponseWriter, r *http.Request) {
 		httpRequestsTotal.WithLabelValues("/health", "GET").Inc()
@@ -185,13 +201,13 @@ func main() {
 	}, "/metrics", "POST"))
 
 	// 4. Получение аналитики (GET /analyze)
+	// Gauges currentRollingAverage / anomaliesTotal обновляет фоновая горутина
+	// (см. выше). Здесь только читаем GetStats() и возвращаем JSON —
+	// без дублирующего Set, чтобы был один источник истины для gauges.
 	mux.HandleFunc("GET /analyze", withMetrics(func(w http.ResponseWriter, r *http.Request) {
 		httpRequestsTotal.WithLabelValues("/analyze", "GET").Inc()
 
 		avg, anomalies, count := anal.GetStats()
-
-		currentRollingAverage.Set(avg)
-		anomaliesTotal.Set(float64(anomalies))
 
 		response := map[string]interface{}{
 			"rolling_average": avg,
@@ -205,14 +221,17 @@ func main() {
 	}, "/analyze", "GET"))
 
 	// 5. Экспорт метрик для Prometheus (GET /metrics)
+	// promhttp.Handler() не обёрнут в withMetrics — чтобы scrape Prometheus
+	// не учитывался в httpRequestsTotal и не искажал RPS.
 	mux.Handle("GET /metrics", promhttp.Handler())
+
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       cfg.HTTPReadTimeout, 
+		ReadTimeout:       cfg.HTTPReadTimeout,
 		WriteTimeout:      cfg.HTTPWriteTimeout,
-		IdleTimeout:       cfg.HTTPIdleTimeout, 
+		IdleTimeout:       cfg.HTTPIdleTimeout,
 	}
 
 	serverErrors := make(chan error, 1)
