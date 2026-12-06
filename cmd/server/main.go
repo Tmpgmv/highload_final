@@ -49,8 +49,8 @@ var (
 
 	// Количество аномалий (для Grafana).
 	// Аналогично — обновляется фоновой горутиной.
-	anomaliesTotal = prometheus.NewGauge(
-		prometheus.GaugeOpts{
+	anomaliesTotal = prometheus.NewCounter(
+		prometheus.CounterOpts{
 			Name: "analytics_anomalies_total",
 			Help: "Total number of detected anomalies.",
 		},
@@ -136,13 +136,24 @@ func main() {
 	// Prometheus скрейпит GET /metrics (promhttp), а не GET /analyze,
 	// поэтому без фонового обновления gauges оставались бы 0 при отсутствии
 	// вызовов /analyze, и график "rolling average" в Grafana был бы плоским.
+
+	reportedAnomalies := 0
+
 	go func() {
 		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
+
 		for range ticker.C {
 			avg, anomalies, _ := anal.GetStats()
+
 			currentRollingAverage.Set(avg)
-			anomaliesTotal.Set(float64(anomalies))
+
+			if anomalies > reportedAnomalies {
+				anomaliesTotal.Add(
+					float64(anomalies - reportedAnomalies),
+				)
+				reportedAnomalies = anomalies
+			}
 		}
 	}()
 
@@ -201,7 +212,8 @@ func main() {
 	}, "/metrics", "POST"))
 
 	// 4. Получение аналитики (GET /analyze)
-	// Gauges currentRollingAverage / anomaliesTotal обновляет фоновая горутина
+	// currentRollingAverage (Gauge) и anomaliesTotal (Counter)
+	// обновляются фоновой горутиной.
 	// (см. выше). Здесь только читаем GetStats() и возвращаем JSON —
 	// без дублирующего Set, чтобы был один источник истины для gauges.
 	mux.HandleFunc("GET /analyze", withMetrics(func(w http.ResponseWriter, r *http.Request) {
