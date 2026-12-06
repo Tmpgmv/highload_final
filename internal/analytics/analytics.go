@@ -66,14 +66,13 @@ type Analytics struct {
 	// Фоновая горутина (processMetrics) читает из канала и обновляет статистику.
 	MetricsCh chan Metric
 
-
 	// warmupFraction — доля окна (от 0.0 до 1.0), после заполнения которой
 	// начинается детекция аномалий.
 	// Например, при windowSize=50 и warmupFraction=0.5 детекция начнется
 	// после накопления 25 событий.
 	// Это защищает от ложных срабатываний в начале работы сервиса,
 	// когда статистика (среднее и стандартное отклонение) еще не стабильна
-	// и может сильно колебаться из-за малой выборки.	
+	// и может сильно колебаться из-за малой выборки.
 	warmupFraction float64
 }
 
@@ -95,10 +94,10 @@ func NewAnalytics(windowSize int, threshold float64, channelSize int, warmupFrac
 	}
 
 	a := &Analytics{
-		window:     make([]float64, windowSize),
-		windowSize: windowSize,
-		threshold:  threshold,
-		MetricsCh:  make(chan Metric, channelSize),
+		window:         make([]float64, windowSize),
+		windowSize:     windowSize,
+		threshold:      threshold,
+		MetricsCh:      make(chan Metric, channelSize),
 		warmupFraction: warmupFraction,
 	}
 

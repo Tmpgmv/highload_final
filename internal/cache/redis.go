@@ -26,8 +26,8 @@ func NewRedisClient(
 		Addr:         addr,
 		Password:     password,
 		DB:           db,
-		PoolSize:     poolSize,      // ← из конфига
-		MinIdleConns: poolSize / 4,  // ← пропорционально размеру пула
+		PoolSize:     poolSize,     // ← из конфига
+		MinIdleConns: poolSize / 4, // ← пропорционально размеру пула
 		DialTimeout:  3 * time.Second,
 		ReadTimeout:  2 * time.Second,
 		WriteTimeout: 2 * time.Second,
